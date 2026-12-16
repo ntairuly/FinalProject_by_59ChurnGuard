@@ -1,0 +1,185 @@
+{
+  "generated_at": "2026-12-15",
+  "model": {
+    "name": "Decision Tree",
+    "estimator": "DecisionTreeClassifier(random_state=42)",
+    "training_rows": 2280,
+    "test_rows": 570,
+    "feature_count": 14,
+    "raw_feature_count": 12,
+    "tree_depth": 18,
+    "tree_nodes": 239,
+    "high_failure_threshold": 6.0,
+    "cv_f1_mean": 0.810548,
+    "cv_f1_std": 0.029258,
+    "test": {
+      "accuracy": 0.936842,
+      "precision_churn": 0.778947,
+      "recall_churn": 0.831461,
+      "f1_churn": 0.804348,
+      "confusion_matrix": {
+        "tn": 460,
+        "fp": 21,
+        "fn": 15,
+        "tp": 74
+      }
+    }
+  },
+  "comparison": [
+    {
+      "model": "Logistic Regression",
+      "accuracy": 0.896,
+      "precision": 0.742,
+      "recall": 0.517,
+      "f1": 0.609,
+      "cv_f1": 0.622
+    },
+    {
+      "model": "KNN",
+      "accuracy": 0.933,
+      "precision": 0.807,
+      "recall": 0.753,
+      "f1": 0.779,
+      "cv_f1": 0.756
+    },
+    {
+      "model": "Decision Tree",
+      "accuracy": 0.937,
+      "precision": 0.779,
+      "recall": 0.831,
+      "f1": 0.804,
+      "cv_f1": 0.811
+    }
+  ],
+  "feature_importance": [
+    {
+      "feature": "Complains",
+      "importance": 0.288
+    },
+    {
+      "feature": "Seconds of Use",
+      "importance": 0.1409
+    },
+    {
+      "feature": "Status",
+      "importance": 0.1288
+    },
+    {
+      "feature": "Subscription Length",
+      "importance": 0.0963
+    },
+    {
+      "feature": "Failure Rate",
+      "importance": 0.072
+    },
+    {
+      "feature": "Frequency of SMS",
+      "importance": 0.0574
+    },
+    {
+      "feature": "Frequency of use",
+      "importance": 0.0555
+    },
+    {
+      "feature": "Distinct Called Numbers",
+      "importance": 0.0524
+    },
+    {
+      "feature": "Customer Value",
+      "importance": 0.0452
+    },
+    {
+      "feature": "Age Group",
+      "importance": 0.0393
+    },
+    {
+      "feature": "Call Failure",
+      "importance": 0.0174
+    },
+    {
+      "feature": "Charge Amount",
+      "importance": 0.0068
+    },
+    {
+      "feature": "Tariff Plan",
+      "importance": 0.0
+    },
+    {
+      "feature": "High Failure",
+      "importance": 0.0
+    }
+  ],
+  "dataset": {
+    "raw_rows": 3150,
+    "clean_rows": 2850,
+    "removed_duplicates": 300,
+    "stayed": 2404,
+    "churned": 446,
+    "churn_rate": 0.1565,
+    "churn_by_complains": [
+      {
+        "label": "No complaint",
+        "customers": 2620,
+        "churn_rate": 0.0977
+      },
+      {
+        "label": "Complaint filed",
+        "customers": 230,
+        "churn_rate": 0.8261
+      }
+    ],
+    "churn_by_status": [
+      {
+        "label": "Active",
+        "customers": 2166,
+        "churn_rate": 0.0559
+      },
+      {
+        "label": "Non-active",
+        "customers": 684,
+        "churn_rate": 0.4751
+      }
+    ]
+  },
+  "examples": {
+    "low": {
+      "Call Failure": 3,
+      "Complains": 0,
+      "Subscription Length": 40,
+      "Charge Amount": 1,
+      "Seconds of Use": 7600,
+      "Frequency of use": 112,
+      "Frequency of SMS": 140,
+      "Distinct Called Numbers": 38,
+      "Age Group": 3,
+      "Tariff Plan": 0,
+      "Status": 0,
+      "Customer Value": 1180.0
+    },
+    "high": {
+      "Call Failure": 9,
+      "Complains": 1,
+      "Subscription Length": 18,
+      "Charge Amount": 3,
+      "Seconds of Use": 850,
+      "Frequency of use": 22,
+      "Frequency of SMS": 4,
+      "Distinct Called Numbers": 9,
+      "Age Group": 2,
+      "Tariff Plan": 0,
+      "Status": 1,
+      "Customer Value": 95.0
+    }
+  },
+  "example_predictions": {
+    "low": {
+      "prediction": 0,
+      "churn_probability": 0.0
+    },
+    "high": {
+      "prediction": 1,
+      "churn_probability": 1.0
+    }
+  },
+  "metric_source": "Week 4 final report (test set, random_state=42)"
+}
