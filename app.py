@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sys
+from base64 import b64encode
 from pathlib import Path
 from textwrap import dedent
 
@@ -29,7 +30,7 @@ from churn_pipeline import RAW_FEATURES  # noqa: E402
 MODEL_PATH = BASE_DIR / "artifacts" / "churn_model.joblib"
 METADATA_PATH = BASE_DIR / "artifacts" / "metadata.json"
 CSS_PATH = BASE_DIR / "styles.css"
-CHART_FONT = "DM Sans, Segoe UI, Arial, sans-serif"
+CHART_FONT = "system-ui, Segoe UI, sans-serif"
 
 st.set_page_config(
     page_title="ChurnGuard | Customer Churn Predictor",
@@ -89,23 +90,44 @@ AGE_GROUP_LABELS = {
     5: "Group 5 · oldest",
 }
 TARIFF_LABELS = {0: "Pay-as-you-go", 1: "Contractual"}
-STATUS_LABELS = {0: "Active", 1: "Non-active"}
+STATUS_LABELS = {0: "Active", 1: "Inactive"}
 
-if "result" not in st.session_state:
-    st.session_state["result"] = None
+if "prediction_history" not in st.session_state:
+    st.session_state["prediction_history"] = []
 for feature_name in RAW_FEATURES:
     if feature_name not in st.session_state:
         st.session_state[feature_name] = DEFAULT_PROFILE[feature_name]
 
 
 def html(markup: str) -> None:
-    """Render trusted HTML markup without Markdown swallowing whitespace."""
+    """Render trusted, app-authored markup without Markdown parsing."""
 
-    st.markdown(dedent(markup).strip(), unsafe_allow_html=True)
+    st.html(dedent(markup).strip())
+
+
+ICON_PATHS = {
+    "dataset": '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>',
+    "clean": '<path d="M4 6h16M4 12h9M4 18h5m5-1 3 3 5-6"/>',
+    "split": '<path d="M5 12h14m-5-5 5 5-5 5M5 12v-6m0 6v6"/>',
+    "tree": '<path d="M12 8v4m-6 4v-4h12v4"/><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="3" y="16" width="6" height="6" rx="1"/><rect x="15" y="16" width="6" height="6" rx="1"/>',
+    "check": '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
+    "warning": '<path d="M10.3 4 2.7 18a1.5 1.5 0 0 0 1.3 2h16a1.5 1.5 0 0 0 1.3-2L13.7 4a2 2 0 0 0-3.4 0ZM12 9v4m0 3h.01"/>',
+    "pulse": '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+}
+
+
+def icon(name: str, color: str = "#103D3A") -> str:
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        f'{ICON_PATHS[name]}</svg>'
+    )
+    return f'<img class="cg-icon" alt="" src="data:image/svg+xml;base64,{b64encode(svg.encode()).decode()}">'
+
 
 
 def apply_profile(profile: dict) -> None:
-    """Set every input widget to a demo/default profile and clear the old result."""
+    """Load form values without changing submitted predictions."""
 
     for feature_name in RAW_FEATURES:
         value = profile[feature_name]
@@ -116,7 +138,27 @@ def apply_profile(profile: dict) -> None:
         else:
             value = int(value)
         st.session_state[feature_name] = value
-    st.session_state["result"] = None
+
+
+def reset_profile() -> None:
+    apply_profile(DEFAULT_PROFILE)
+    st.session_state["prediction_history"] = []
+    st.session_state["loaded_preset"] = None
+    st.session_state["what_if_loaded"] = False
+
+
+def load_preset(name: str) -> None:
+    apply_profile(META["examples"][name])
+    st.session_state["loaded_preset"] = name
+    st.session_state["what_if_loaded"] = False
+
+
+def load_complaint_scenario() -> None:
+    profile = st.session_state["prediction_history"][-1]["profile"].copy()
+    profile["Complains"] = 1 - profile["Complains"]
+    apply_profile(profile)
+    st.session_state["loaded_preset"] = None
+    st.session_state["what_if_loaded"] = True
 
 
 def collect_profile() -> dict:
@@ -133,18 +175,15 @@ def predict(profile: dict) -> None:
     """Score one customer with the saved pipeline (no fitting happens here)."""
 
     frame = pd.DataFrame([profile], columns=RAW_FEATURES)
-    prediction = int(MODEL.predict(frame)[0])
-    probability = float(MODEL.predict_proba(frame)[0, 1])
-    st.session_state["result"] = {
-        "prediction": prediction,
-        "probability": probability,
-        "profile": profile,
-    }
+    result = {"prediction": int(MODEL.predict(frame)[0]), "profile": profile.copy()}
+    st.session_state["prediction_history"] = [
+        *st.session_state["prediction_history"][-1:], result
+    ]
 
 
 def render_topbar() -> None:
-    html(
-        """
+    # Keep the existing inline shield, which the HTML sanitizer strips.
+    markup = """
         <div class="cg-topbar">
           <div class="cg-brand">
             <span class="cg-logo" aria-hidden="true">
@@ -156,755 +195,553 @@ def render_topbar() -> None:
               </svg>
             </span>
             <span class="cg-brand-name">ChurnGuard</span>
-            <span class="cg-brand-tag">Telecom retention lab</span>
           </div>
-          <span class="cg-live"><span class="cg-dot"></span>Model online</span>
         </div>
+        """
+    st.markdown(dedent(markup).strip(), unsafe_allow_html=True)
+
+
+CLASS_LABELS = {0: "Likely to stay", 1: "Likely to leave"}
+FIELD_LABELS = {
+    "Complains": "Complaint filed?",
+    "Status": "Customer status",
+    "Call Failure": "Failed calls",
+    "Frequency of use": "Calls",
+    "Seconds of Use": "Call duration (seconds)",
+    "Frequency of SMS": "Text messages",
+    "Distinct Called Numbers": "Distinct numbers called",
+    "Subscription Length": "Subscription (months)",
+    "Charge Amount": "Charge level",
+    "Age Group": "Age group",
+    "Tariff Plan": "Tariff plan",
+    "Customer Value": "Customer value",
+}
+CATEGORY_LABELS = {
+    "Complains": {0: "No", 1: "Yes"},
+    "Status": STATUS_LABELS,
+    "Tariff Plan": TARIFF_LABELS,
+    "Age Group": AGE_GROUP_LABELS,
+}
+
+
+def display_value(field: str, value: int | float) -> str:
+    if field in CATEGORY_LABELS:
+        return CATEGORY_LABELS[field][value]
+    return f"{value:,.3f}".rstrip("0").rstrip(".") if field == "Customer Value" else f"{value:,}"
+
+
+def submit_profile() -> None:
+    profile = collect_profile()
+    preset = st.session_state.get("loaded_preset")
+    if preset and profile != META["examples"][preset]:
+        st.session_state["loaded_preset"] = None
+    st.session_state["what_if_loaded"] = False
+    predict(profile)
+
+
+def comparison_table(fields: list[str], old: dict, new: dict) -> str:
+    rows = "".join(
+        f'<tr><th scope="row">{FIELD_LABELS[field]}</th>'
+        f'<td>{display_value(field, old[field])}</td><td>{display_value(field, new[field])}</td></tr>'
+        for field in fields
+    )
+    return (
+        '<div class="cg-table-wrap"><table class="cg-table"><thead><tr>'
+        '<th scope="col">Feature</th><th scope="col">Previous</th><th scope="col">Current</th>'
+        f'</tr></thead><tbody>{rows}</tbody></table></div>'
+    )
+
+
+def render_comparison(previous: dict, current: dict) -> None:
+    old, new = previous["profile"], current["profile"]
+    changed = [field for field in FIELD_LABELS if old[field] != new[field]]
+    count = len(changed)
+    if not changed:
+        details = "<p>No inputs changed.</p>"
+    elif count == 1:
+        field = changed[0]
+        details = (
+            f"<p><strong>{FIELD_LABELS[field]}</strong> "
+            f"{display_value(field, old[field])} → {display_value(field, new[field])}</p>"
+        )
+        if field == "Complains" and previous["prediction"] == current["prediction"]:
+            details += '<p class="cg-note">The prediction stayed the same. Other customer characteristics also matter.</p>'
+    else:
+        preview_limit = 3
+        details = comparison_table(changed[:preview_limit], old, new)
+        if count > preview_limit:
+            remaining = count - preview_limit
+            suffix = "change" if remaining == 1 else "changes"
+            details += (
+                f'<details class="cg-disclosure cg-all-changes"><summary>'
+                f'View {remaining} more {suffix}</summary>'
+                f'{comparison_table(changed[preview_limit:], old, new)}</details>'
+            )
+    previous_tone = "cg-risk" if previous["prediction"] else "cg-stay"
+    current_tone = "cg-risk" if current["prediction"] else "cg-stay"
+    html(
+        f"""
+        <section class="cg-card cg-comparison">
+          <div class="cg-comparison-heading"><h2>Prediction comparison</h2>
+            <span>{count} of {len(RAW_FEATURES)} inputs changed</span></div>
+          <div class="cg-comparison-pair">
+            <div class="{previous_tone}">Previous<strong>{CLASS_LABELS[previous['prediction']]}</strong></div>
+            <span aria-hidden="true">→</span>
+            <div class="{current_tone}">Current<strong>{CLASS_LABELS[current['prediction']]}</strong></div>
+          </div>
+          {details}
+        </section>
         """
     )
 
 
-def render_hero() -> None:
-    test = META["model"]["test"]
-    accuracy = test["accuracy"] * 100
-    f1 = test["f1_churn"]
-    clean_rows = META["dataset"]["clean_rows"]
+def render_feature_details(profile: dict) -> None:
+    engineer = MODEL.named_steps["features"]
+    inputs = pd.DataFrame([profile], columns=RAW_FEATURES)
+    derived = engineer.transform(inputs).iloc[0]
+    failures, calls = profile["Call Failure"], profile["Frequency of use"]
+    rate = derived["Failure Rate"]
+    threshold = engineer.high_failure_threshold_
+    rate_detail = (
+        f"{failures} ÷ {calls} = {rate:.3f}" if calls
+        else f"{rate:.3f} by rule: {failures} failures and 0 calls (no division)."
+    )
+    high = bool(derived["High Failure"])
+    high_detail = f"{failures} {'>' if high else '≤'} {threshold:g} → {'Yes (1)' if high else 'No (0)'}"
+    html(
+        f"""
+        <details class="cg-disclosure cg-feature-details">
+          <summary>How the model uses 12 inputs</summary>
+          <p>The fitted pipeline adds two features before applying power transformations.
+            The 12 submitted inputs become 14 model features.</p>
+          <dl>
+            <dt>Failure Rate</dt><dd>{rate_detail}</dd>
+            <dt>High Failure</dt><dd>{high_detail}. Yes only when failures exceed the training median.</dd>
+          </dl>
+        </details>
+        """
+    )
+
+
+def render_result(history: list[dict]) -> None:
+    if not history:
+        html(
+            f"""
+            <section class="cg-card cg-empty">
+              <span class="cg-result-icon">{icon("pulse")}</span>
+              <h2>Ready for a prediction</h2>
+              <p>Load a profile or edit the inputs, then click Predict.</p>
+            </section>
+            """
+        )
+        return
+
+    current = history[-1]
+    profile = current["profile"]
+    churn = current["prediction"] == 1
+    suggestion = (
+        "Consider a service review to understand their concerns."
+        if churn else "Continue routine service and monitor for changes."
+    )
+    summary = (
+        f"{STATUS_LABELS[profile['Status']]} · {profile['Subscription Length']} months · "
+        f"{profile['Frequency of use']:,} calls · "
+        f"{'Complaint filed' if profile['Complains'] else 'No complaint'}"
+    )
+    html(
+        f"""
+        <section class="cg-result {'cg-risk' if churn else 'cg-stay'}" aria-live="polite">
+          <span class="cg-result-icon">{icon("warning", "#873a23") if churn else icon("check")}</span>
+          <div>
+            <span class="cg-result-label">Last submitted prediction</span>
+            <h2>{CLASS_LABELS[current['prediction']]}</h2>
+            <p>{suggestion}</p>
+            <p class="cg-submitted-profile">{summary}</p>
+          </div>
+        </section>
+        """
+    )
+    transition = "Yes → No" if profile["Complains"] else "No → Yes"
+    with st.container(key="complaint_scenario", gap="xxsmall"):
+        st.button(f"What if · Complaint filed? {transition}", key="what_if",
+                  icon=":material/swap_horiz:", on_click=load_complaint_scenario, width="stretch")
+        html('<p class="cg-note">Uses the last submitted profile. Replaces unsaved edits. Click Predict to compare.</p>')
+    if len(history) == 2:
+        render_comparison(history[0], current)
+    render_feature_details(profile)
+
+
+def render_predictor() -> None:
+    html('<h1 class="cg-title">Check a customer’s churn risk</h1>')
+    inputs, output = st.columns([1.12, 1])
+    with inputs, st.container(key="input_card", gap="small"):
+        with st.container(key="presets"):
+            a, b, reset = st.columns([2, 2, 0.85], gap="small")
+            for column, key, title in (
+                (a, "low", "Customer A — Active subscriber"),
+                (b, "high", "Customer B — Low-usage subscriber"),
+            ):
+                profile = META["examples"][key]
+                complaint = "Complaint filed" if profile["Complains"] else "No complaint"
+                caption = f"{profile['Subscription Length']} mo · {profile['Frequency of use']} calls · {complaint}"
+                selected = st.session_state.get("loaded_preset") == key
+                marker = " · Loaded" if selected else ""
+                column.button(
+                    f"**{title}**\n\n{caption}{marker}", key=f"preset_{key}",
+                    icon=":material/person:", type="primary" if selected else "secondary",
+                    on_click=load_preset, args=(key,), width="stretch",
+                )
+            reset.button("Reset", key="btn_reset", on_click=reset_profile, width="stretch")
+
+        if st.session_state.get("what_if_loaded"):
+            html('<p class="cg-what-if-loaded" role="status">Complaint scenario loaded from the last submission. Click Predict to test it.</p>')
+
+        with st.form("profile_form", border=False, enter_to_submit=False):
+            with st.container(key="visible_inputs", gap="small"):
+                service, usage = st.columns(2)
+                with service:
+                    st.toggle(FIELD_LABELS["Complains"], key="Complains")
+                    st.selectbox(FIELD_LABELS["Status"], [0, 1], format_func=STATUS_LABELS.get, key="Status")
+                    st.number_input(FIELD_LABELS["Subscription Length"], 3, 47, step=1, key="Subscription Length")
+                with usage:
+                    st.number_input(FIELD_LABELS["Call Failure"], 0, 36, step=1, key="Call Failure")
+                    st.number_input(FIELD_LABELS["Frequency of use"], 0, 255, step=1, key="Frequency of use")
+                    st.number_input(FIELD_LABELS["Seconds of Use"], 0, 17090, step=1, key="Seconds of Use")
+
+            with st.expander("Additional inputs (6)"):
+                customer, details = st.columns(2)
+                with customer:
+                    st.selectbox(FIELD_LABELS["Age Group"], [1, 2, 3, 4, 5], format_func=AGE_GROUP_LABELS.get, key="Age Group")
+                    st.selectbox(FIELD_LABELS["Tariff Plan"], [0, 1], format_func=TARIFF_LABELS.get, key="Tariff Plan")
+                    st.number_input(FIELD_LABELS["Charge Amount"], 0, 10, step=1, key="Charge Amount")
+                with details:
+                    st.number_input(FIELD_LABELS["Frequency of SMS"], 0, 522, step=1, key="Frequency of SMS")
+                    st.number_input(FIELD_LABELS["Distinct Called Numbers"], 0, 97, step=1, key="Distinct Called Numbers")
+                    st.number_input(FIELD_LABELS["Customer Value"], 0.0, 2500.0, step=1.0, format="%.3f", key="Customer Value")
+
+            st.form_submit_button("Predict", type="primary", width="stretch", on_click=submit_profile)
+
+    with output, st.container(gap="small"):
+        render_result(st.session_state["prediction_history"])
+
+
+def make_importance_chart() -> alt.Chart:
+    importance = pd.DataFrame(META["feature_importance"]).nlargest(5, "importance")
+    importance["feature"] = importance["feature"].replace({"Complains": "Complaints"})
+    base = alt.Chart(importance).encode(
+        x=alt.X("importance:Q", title=None, scale=alt.Scale(domain=[0, 0.36]),
+                axis=alt.Axis(format=".0%", tickCount=4)),
+        y=alt.Y("feature:N", title=None, sort="-x", axis=alt.Axis(labelLimit=185)),
+        tooltip=[alt.Tooltip("feature:N"), alt.Tooltip("importance:Q", format=".2%")],
+    )
+    bars = base.mark_bar(cornerRadiusEnd=4, size=15).encode(
+        color=alt.when(alt.datum.feature == "Complaints")
+        .then(alt.value("#08766f")).otherwise(alt.value("#80b5ae")),
+    )
+    labels = base.mark_text(align="left", dx=5, color="#123039", fontSize=15).encode(
+        text=alt.Text("importance:Q", format=".1%"),
+    )
+    return (
+        (bars + labels).properties(height=129, background="transparent")
+        .configure_view(strokeWidth=0)
+        .configure_axis(labelFont=CHART_FONT, labelFontSize=15, labelColor="#526570",
+                        domain=False, ticks=False, grid=False)
+    )
+
+
+METRICS = {"Accuracy": "accuracy", "Precision": "precision", "Recall": "recall", "F1-score": "f1"}
+
+
+def make_comparison_chart(metric: str) -> alt.Chart:
+    key = METRICS[metric]
+    data = pd.DataFrame(META["comparison"])
+    selected = META["model"]["name"]
+    data["label"] = data["model"].replace({selected: f"{selected} (selected)"})
+    number_format = ".3f" if key == "f1" else ".1%"
+    base = alt.Chart(data).encode(
+        x=alt.X(f"{key}:Q", title=None, scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(format=".1f" if key == "f1" else ".0%", values=[0, 0.5, 1])),
+        y=alt.Y("label:N", title=None, sort="-x", axis=alt.Axis(labelLimit=183)),
+        tooltip=[alt.Tooltip("model:N", title="Model"),
+                 alt.Tooltip(f"{key}:Q", title=metric, format=number_format)],
+    )
+    bars = base.mark_bar(cornerRadiusEnd=4, size=17).encode(
+        color=alt.when(alt.datum.model == selected)
+        .then(alt.value("#103d3a")).otherwise(alt.value("#526570")),
+    )
+    best_value = float(data[key].max())
+    values = base.mark_text(align="left", dx=5, fontSize=14).encode(
+        text=alt.Text(f"{key}:Q", format=number_format),
+        color=alt.when(alt.datum[key] == best_value)
+        .then(alt.value("#08635a")).otherwise(alt.value("#526570")),
+    )
+    return (
+        (bars + values).properties(
+            height=92, background="transparent",
+            padding={"left": 2, "right": 48, "top": 2, "bottom": 2},
+        )
+        .configure_view(strokeWidth=0)
+        .configure_axis(labelFont=CHART_FONT, labelFontSize=14, labelColor="#526570",
+                        domain=False, ticks=False, grid=False)
+    )
+
+
+def hero_metric_html(cm: dict, metric: str) -> str:
+    if metric == "Precision":
+        right, wrong = cm["tp"], cm["fp"]
+        caption, right_label, wrong_label = "Churn flags that were correct", "correct flags", "false alarms"
+    elif metric == "Accuracy":
+        right, wrong = cm["tn"] + cm["tp"], cm["fp"] + cm["fn"]
+        caption, right_label, wrong_label = "Held-out records classified correctly", "correct", "incorrect"
+    else:
+        metric = "Recall"
+        right, wrong = cm["tp"], cm["fn"]
+        caption, right_label, wrong_label = "Actual churners identified", "detected", "missed"
+
+    if metric == "Accuracy":
+        graphic = (
+            '<div class="cg-accuracy-track" aria-hidden="true"><div class="cg-accuracy-bar">'
+            f'<span style="flex: {right}"></span><span style="flex: {wrong}"></span></div></div>'
+        )
+    else:
+        dots = '<i class="cg-detected"></i>' * right + '<i class="cg-missed"></i>' * wrong
+        graphic = f'<div class="cg-dots" aria-hidden="true">{dots}</div>'
+    total = right + wrong
+    return f"""
+    <figure class="cg-recall">
+      <figcaption>
+        <strong>{right} / {total}</strong>
+        <span>{caption}</span>
+        <b>{right / total:.1%} {metric}</b>
+      </figcaption>
+      <div class="cg-recall-plot">
+        {graphic}
+        <div class="cg-dot-legend">
+          <span><i class="cg-detected" aria-hidden="true"></i>{right} {right_label}</span>
+          <span><i class="cg-missed" aria-hidden="true"></i>{wrong} {wrong_label}</span>
+        </div>
+      </div>
+    </figure>
+    """
+
+
+def render_overview() -> None:
+    model, data = META["model"], META["dataset"]
+    test = model["test"]
+    cm = test["confusion_matrix"]
+    detected, missed = cm["tp"], cm["fn"]
+    hero_metric = st.session_state.get("comparison_metric", "Recall")
+    stages = [
+        ("dataset", "UCI Iranian Churn dataset", f"{data['raw_rows']:,} raw records"),
+        ("clean", f"{data['clean_rows']:,} cleaned records", f"{data['removed_duplicates']:,} duplicates removed"),
+        ("split", "Stratified 80/20 split", f"{model['training_rows']:,} train · {model['test_rows']:,} test"),
+        ("tree", model["name"], "Churn classification"),
+    ]
+    flow = "".join(
+        f"<li>{icon(symbol)}<div><strong>{name}</strong><span>{detail}</span></div></li>"
+        for symbol, name, detail in stages
+    )
+    metrics = [
+        ("Test accuracy", f"{test['accuracy']:.1%}", "Correct across both classes"),
+        ("Churn precision", f"{test['precision_churn']:.1%}",
+         f"{detected} of {detected + cm['fp']} churn flags were correct"),
+        ("Churn F1", f"{test['f1_churn']:.3f}", "Balances precision and recall"),
+    ]
+    stats = "".join(
+        f'<div class="cg-metric"><strong>{value}</strong><div><b>{label}</b><small>{note}</small></div></div>'
+        for label, value, note in metrics
+    )
+    no, yes = data["churn_by_complains"]
     html(
         f"""
         <section class="cg-hero">
           <div class="cg-hero-copy">
-            <div class="cg-eyebrow light">Machine learning · customer retention</div>
-            <h1>Know who's about to leave, <span class="cg-h1-accent">before they do.</span></h1>
-            <p>
-              ChurnGuard predicts whether a telecom customer is likely to leave,
-              using a saved Decision Tree trained on the Iranian Churn dataset.
-              Enter a customer profile and get an instant churn-risk assessment.
-            </p>
-            <div class="cg-hero-tags">
-              <span>No login required</span>
-              <span>Saved model · no retraining</span>
-              <span>Built for live demo</span>
-            </div>
+            <p class="cg-eyebrow">Telecom analytics · Machine learning</p>
+            <h1 class="cg-title">Will this customer leave?</h1>
+            <p>ChurnGuard predicts telecom customer churn using a Decision Tree, helping companies
+              identify customers who may need retention support.</p>
           </div>
-          <div class="cg-hero-stats">
-            <div class="cg-stat-label">Test accuracy</div>
-            <div class="cg-stat-value">{accuracy:.1f}<span>%</span></div>
-            <div class="cg-stat-note">on 570 held-out customers</div>
-            <div class="cg-hero-stat-row">
-              <div>
-                <strong>{f1:.3f}</strong>
-                <span>churn F1-score</span>
-              </div>
-              <div>
-                <strong>{clean_rows:,}</strong>
-                <span>clean customer records</span>
-              </div>
-            </div>
-            <div class="cg-hero-model">
-              <b>Decision Tree</b> · 12 raw inputs · model v1.0
-            </div>
-          </div>
+          {hero_metric_html(cm, hero_metric)}
         </section>
+        <ol class="cg-flow" aria-label="Dataset to model">{flow}</ol>
+        <div class="cg-metric-grid">{stats}</div>
         """
     )
-
-
-def render_section_heading(eyebrow: str, title: str, description: str) -> None:
-    html(
-        f"""
-        <div class="cg-section-heading">
-          <div class="cg-eyebrow">{eyebrow}</div>
-          <h2>{title}</h2>
-          <p>{description}</p>
-        </div>
-        """
-    )
-
-
-def render_result_placeholder() -> None:
-    html(
-        """
-        <section class="cg-result-empty" aria-label="Prediction placeholder">
-          <div class="cg-empty-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="23" height="23" fill="none"
-                 stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-              <path d="M4 18V9m5 9V5m5 13v-6m5 6V3"/>
-            </svg>
-          </div>
-          <div>
-            <div class="cg-eyebrow">Model output</div>
-            <h3>Your risk result will appear here</h3>
-            <p>
-              Fill in the profile and press <b>Predict churn risk</b>. The saved
-              Decision Tree returns a prediction and a churn score.
-            </p>
-          </div>
-        </section>
-        """
-    )
-
-
-def render_result(result: dict) -> None:
-    prediction = int(result["prediction"])
-    probability = float(result["probability"])
-    profile = result["profile"]
-    churn = prediction == 1
-    card_class = "cg-churn" if churn else "cg-stay"
-    badge = "Churn predicted" if churn else "Stay predicted"
-    heading = "Likely to churn" if churn else "Likely to stay"
-
-    if churn:
-        lead = (
-            "The model places this customer in the churn class. "
-            "This is a screening signal, not a guarantee."
+    left, right = st.columns(2)
+    with left, st.container(key="comparison_card", gap="xxsmall"):
+        html("<h2>Model comparison</h2>")
+        metric = st.segmented_control(
+            "Comparison metric", list(METRICS), default="Recall",
+            key="comparison_metric", label_visibility="collapsed", required=True,
         )
-        action = (
-            "Review the service experience and consider a proactive "
-            "retention check-in."
+        st.altair_chart(make_comparison_chart(metric), theme=None, width="stretch")
+        leader = max(META["comparison"], key=lambda row: row[METRICS[metric]])
+        insight = (
+            "The Decision Tree identified seven more churners than KNN."
+            if metric == "Recall" else f"{leader['model']} leads on {metric.lower()}."
         )
-    else:
-        lead = (
-            "The model places this customer in the stay class. "
-            "Re-check the profile if service experience or usage changes."
-        )
-        action = "No urgent retention action is suggested by this prediction."
-
-    percent = round(probability * 100)
-    bar_width = max(4, min(100, percent))
-    frequency = int(profile["Frequency of use"])
-    seconds = int(profile["Seconds of Use"])
-    value = float(profile["Customer Value"])
-
-    html(
-        f"""
-        <section class="cg-result {card_class}" aria-live="polite">
-          <div class="cg-result-grid">
-            <div>
-              <span class="cg-result-badge">{badge}</span>
-              <h2>{heading}</h2>
-              <p class="cg-result-lead">{lead}</p>
-            </div>
-            <div class="cg-result-prob">
-              <div class="cg-prob-label">Estimated churn probability</div>
-              <div class="cg-prob-number">{percent}<span>%</span></div>
-              <div class="cg-meter-track" aria-hidden="true">
-                <div class="cg-meter-fill" style="width: {bar_width}%"></div>
-              </div>
-              <div class="cg-meter-scale"><span>0%</span><span>50%</span><span>100%</span></div>
-            </div>
-          </div>
-          <div class="cg-result-bottom">
-            <div>
-              <span class="cg-result-small-label">Suggested next step</span>
-              <p>{action}</p>
-            </div>
-            <div>
-              <span class="cg-result-small-label">Profile snapshot</span>
-              <p>{frequency} calls · {seconds:,} sec of use · customer value {value:,.0f}</p>
-            </div>
-          </div>
-          <p class="cg-result-footnote">
-            Score comes from the Decision Tree's leaf. Tree probabilities are not
-            calibrated business risk estimates and can be 0% or 100%.
-          </p>
-        </section>
-        """
-    )
-
-
-def render_predictor() -> None:
-    render_section_heading(
-        "01 · Live predictor",
-        "Customer risk check",
-        "Set the profile, press Predict, and read the saved model's decision. "
-        "The inputs match the 12 raw features in the Week 4 report.",
-    )
-
-    with st.container(key="input_card"):
+        always_stay = (cm["tn"] + cm["fp"]) / model["test_rows"]
         html(
-            """
-            <div class="cg-card-head">
-              <div>
-                <div class="cg-eyebrow">Customer profile</div>
-                <h3>Build a customer record</h3>
-                <p>
-                  Sliders, drop-downs and a toggle stand in for the customer data.
-                  Load a demo profile or enter your own values before predicting.
-                </p>
-              </div>
-              <span class="cg-card-chip">Saved pipeline · no retraining</span>
-            </div>
-            """
-        )
-        st.markdown(
-            '<div class="cg-preset-label">Exam demo profiles</div>',
-            unsafe_allow_html=True,
-        )
-        low_col, high_col, reset_col = st.columns(3, gap="small")
-        with low_col:
-            st.button(
-                "Low-risk example",
-                key="btn_low",
-                on_click=apply_profile,
-                args=(META["examples"]["low"],),
-                width="stretch",
-                help="Load a loyal, active customer profile.",
-            )
-        with high_col:
-            st.button(
-                "High-risk example",
-                key="btn_high",
-                on_click=apply_profile,
-                args=(META["examples"]["high"],),
-                width="stretch",
-                help="Load a complaining, non-active customer profile.",
-            )
-        with reset_col:
-            st.button(
-                "Reset",
-                key="btn_reset",
-                on_click=apply_profile,
-                args=(DEFAULT_PROFILE,),
-                width="stretch",
-                help="Return all inputs to the starting profile.",
-            )
-
-        with st.form("profile_form", border=False, clear_on_submit=False, enter_to_submit=False):
-            customer_col, service_col, usage_col = st.columns(
-                [1.0, 1.0, 1.08], gap="large"
-            )
-
-            with customer_col:
-                html(
-                    """
-                    <div class="cg-form-section">
-                      <span>01</span> Customer profile
-                    </div>
-                    """
-                )
-                st.slider(
-                    "Subscription Length (months)",
-                    min_value=3,
-                    max_value=47,
-                    step=1,
-                    key="Subscription Length",
-                    help="Total months of subscription.",
-                )
-                st.selectbox(
-                    "Age Group",
-                    options=[1, 2, 3, 4, 5],
-                    format_func=lambda value: AGE_GROUP_LABELS[value],
-                    key="Age Group",
-                    help="Ordered age band: 1 = youngest, 5 = oldest.",
-                )
-                st.selectbox(
-                    "Tariff Plan",
-                    options=[0, 1],
-                    format_func=lambda value: TARIFF_LABELS[value],
-                    key="Tariff Plan",
-                    help="Encoded 0 = Pay-as-you-go, 1 = Contractual.",
-                )
-                st.selectbox(
-                    "Status",
-                    options=[0, 1],
-                    format_func=lambda value: STATUS_LABELS[value],
-                    key="Status",
-                    help="Encoded 0 = Active, 1 = Non-active.",
-                )
-
-            with service_col:
-                html(
-                    """
-                    <div class="cg-form-section">
-                      <span>02</span> Service experience
-                    </div>
-                    """
-                )
-                st.toggle(
-                    "Complains",
-                    key="Complains",
-                    help="Off = no complaint (0). On = complaint filed (1).",
-                )
-                st.slider(
-                    "Call Failure (failed calls)",
-                    min_value=0,
-                    max_value=36,
-                    step=1,
-                    key="Call Failure",
-                    help="Number of call failures during the first 9 months.",
-                )
-                st.slider(
-                    "Charge Amount (level)",
-                    min_value=0,
-                    max_value=10,
-                    step=1,
-                    key="Charge Amount",
-                    help="Ordinal charge level: 0 = lowest, 10 = highest.",
-                )
-                threshold = META["model"]["high_failure_threshold"]
-                html(
-                    f"""
-                    <div class="cg-form-note">
-                      The pipeline also builds <b>High Failure</b> (call failures
-                      above the training median of {threshold:.0f}) and
-                      <b>Failure Rate</b> (failures ÷ calls) automatically.
-                    </div>
-                    """
-                )
-
-            with usage_col:
-                html(
-                    """
-                    <div class="cg-form-section">
-                      <span>03</span> Usage &amp; value
-                    </div>
-                    """
-                )
-                st.slider(
-                    "Frequency of use (calls)",
-                    min_value=0,
-                    max_value=255,
-                    step=1,
-                    key="Frequency of use",
-                    help="Total number of calls during the first 9 months.",
-                )
-                st.slider(
-                    "Seconds of Use",
-                    min_value=0,
-                    max_value=17090,
-                    step=10,
-                    key="Seconds of Use",
-                    help="Total seconds of calls during the first 9 months.",
-                )
-                st.slider(
-                    "Frequency of SMS",
-                    min_value=0,
-                    max_value=522,
-                    step=1,
-                    key="Frequency of SMS",
-                    help="Total number of text messages.",
-                )
-                st.slider(
-                    "Distinct Called Numbers",
-                    min_value=0,
-                    max_value=97,
-                    step=1,
-                    key="Distinct Called Numbers",
-                    help="Number of distinct phone numbers called.",
-                )
-                st.slider(
-                    "Customer Value",
-                    min_value=0.0,
-                    max_value=2500.0,
-                    step=5.0,
-                    format="%.0f",
-                    key="Customer Value",
-                    help="Calculated value of the customer in the dataset.",
-                )
-
-            html('<div class="cg-form-divider"></div>')
-            submitted = st.form_submit_button(
-                "Predict churn risk", type="primary", width="stretch"
-            )
-            html(
-                """
-                <p class="cg-form-footnote">
-                  Predictions run from the saved Decision Tree pipeline.
-                  The model is not retrained when you click the button.
-                </p>
-                """
-            )
-
-    if submitted:
-        predict(collect_profile())
-
-    result = st.session_state.get("result")
-    if result:
-        render_result(result)
-    else:
-        render_result_placeholder()
-
-
-def make_importance_chart() -> alt.Chart:
-    importance_df = pd.DataFrame(META["feature_importance"])
-    importance_df["feature_label"] = importance_df["feature"].replace(
-        {
-            "Subscription Length": "Subscription",
-            "Distinct Called Numbers": "Unique Numbers",
-            "Frequency of SMS": "SMS frequency",
-            "Frequency of use": "Call frequency",
-        }
-    )
-    max_importance = float(importance_df["importance"].max())
-    base = alt.Chart(importance_df)
-    bars = base.mark_bar(cornerRadiusEnd=4).encode(
-        x=alt.X(
-            "importance:Q",
-            title="Relative importance",
-            scale=alt.Scale(domain=[0, max_importance * 1.28]),
-            axis=alt.Axis(format=".0%"),
-        ),
-        y=alt.Y("feature_label:N", title=None, sort="-x"),
-        color=alt.condition(
-            alt.datum.importance > 0.095,
-            alt.value("#e7613d"),
-            alt.value("#88b7af"),
-        ),
-        tooltip=[
-            alt.Tooltip("feature:N", title="Feature"),
-            alt.Tooltip("importance:Q", title="Importance", format=".3f"),
-        ],
-    )
-    labels = base.mark_text(
-        align="left", dx=4, fontSize=10, color="#5c7379"
-    ).encode(
-        x=alt.X(
-            "importance:Q",
-            scale=alt.Scale(domain=[0, max_importance * 1.28]),
-        ),
-        y=alt.Y("feature_label:N", sort="-x"),
-        text=alt.Text("importance:Q", format=".0%"),
-    )
-    chart = (bars + labels).properties(height=405, background="transparent")
-    return (
-        chart.configure_view(strokeWidth=0)
-        .configure_axis(
-            grid=False,
-            domain=False,
-            ticks=False,
-            labelFont=CHART_FONT,
-            labelColor="#536c72",
-            labelFontSize=11,
-            titleFont=CHART_FONT,
-            titleColor="#819397",
-            titleFontSize=10,
-        )
-        .configure_text(font=CHART_FONT)
-    )
-
-
-def make_rate_chart(rows: list[dict]) -> alt.Chart:
-    data = pd.DataFrame(rows)
-    labels_order = [row["label"] for row in rows]
-    base = alt.Chart(data)
-    bars = base.mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8).encode(
-        x=alt.X(
-            "label:N",
-            sort=labels_order,
-            title=None,
-            axis=alt.Axis(labelAngle=0, labelPadding=8),
-        ),
-        y=alt.Y(
-            "churn_rate:Q",
-            title="Churn rate",
-            scale=alt.Scale(domain=[0, 1]),
-            axis=alt.Axis(format="%", tickCount=4),
-        ),
-        color=alt.Color(
-            "label:N",
-            scale=alt.Scale(
-                domain=labels_order,
-                range=["#8cbeb6", "#e7613d"],
-            ),
-            legend=None,
-        ),
-        tooltip=[
-            alt.Tooltip("label:N", title="Group"),
-            alt.Tooltip("churn_rate:Q", title="Churn rate", format=".1%"),
-            alt.Tooltip("customers:Q", title="Customers", format=","),
-        ],
-    )
-    labels = base.mark_text(
-        dy=-10, fontSize=14, fontWeight=700, color="#173a43"
-    ).encode(
-        x=alt.X("label:N", sort=labels_order),
-        y=alt.Y("churn_rate:Q", scale=alt.Scale(domain=[0, 1])),
-        text=alt.Text("churn_rate:Q", format=".1%"),
-    )
-    chart = (bars + labels).properties(height=225, background="transparent")
-    return (
-        chart.configure_view(strokeWidth=0)
-        .configure_axis(
-            grid=False,
-            domain=False,
-            ticks=False,
-            labelFont=CHART_FONT,
-            labelColor="#536c72",
-            labelFontSize=11,
-            titleFont=CHART_FONT,
-            titleColor="#819397",
-            titleFontSize=10,
-        )
-        .configure_text(font=CHART_FONT)
-    )
-
-
-def comparison_table_html() -> str:
-    rows_html = []
-    for row in META["comparison"]:
-        winner = row["model"] == "Decision Tree"
-        row_class = ' class="cg-winner"' if winner else ""
-        badge = '<span class="cg-mini-tag">selected</span>' if winner else ""
-        rows_html.append(
             f"""
-            <tr{row_class}>
-              <td>{row["model"]}{badge}</td>
-              <td>{row["accuracy"]:.3f}</td>
-              <td>{row["precision"]:.3f}</td>
-              <td>{row["recall"]:.3f}</td>
-              <td>{row["f1"]:.3f}</td>
-              <td>{row["cv_f1"]:.3f}</td>
-            </tr>
-            """.strip()
+            <p class="cg-note">{insight}</p>
+            <p class="cg-note">Always predicting Stay gives <strong>{always_stay:.1%}</strong>
+              accuracy but catches <strong>0 of {detected + missed}</strong> churners.</p>
+            <details class="cg-disclosure">
+              <summary>5-fold stratified cross-validation · Mean churn F1
+                {model['cv_f1_mean']:.3f} ± {model['cv_f1_std']:.3f}</summary>
+              <p>Mean and standard deviation across five training-set folds.
+                The separate held-out churn F1 is {test['f1_churn']:.3f}.</p>
+            </details>
+            """
         )
-    return f"""
-    <div class="cg-card-title-row">
-      <div>
-        <div class="cg-card-kicker">Model comparison</div>
-        <h4>Why the Decision Tree?</h4>
-      </div>
-    </div>
-    <p class="cg-card-note">
-      Same 570-customer test set for all three models. Precision, recall and F1
-      refer to churners (Churn = 1).
-    </p>
-    <div class="cg-table-wrap">
-      <table class="cg-table">
-        <thead>
-          <tr>
-            <th>Model</th>
-            <th>Accuracy</th>
-            <th>Precision</th>
-            <th>Recall</th>
-            <th>F1</th>
-            <th>CV F1</th>
-          </tr>
-        </thead>
-        <tbody>
-          {"".join(rows_html)}
-        </tbody>
-      </table>
-    </div>
-    <p class="cg-fineprint">
-      Highlighted row is the deployed model. CV F1 is the mean of five
-      stratified folds on the training set.
-    </p>
-    """
+    with right, st.container(key="importance_card", gap="xxsmall"):
+        html("<h2>Top five features</h2>")
+        st.altair_chart(make_importance_chart(), theme=None, width="stretch")
+        html(
+            f"""
+            <p class="cg-note">Observed churn: <strong>{yes['churn_rate']:.1%}</strong> with a complaint
+              vs <strong>{no['churn_rate']:.1%}</strong> without. Association only.</p>
+            """
+        )
 
 
-def render_model_report() -> None:
-    render_section_heading(
-        "02 · Model report",
-        "A small tree with a strong recall story",
-        "The Decision Tree was chosen because it found the most customers who "
-        "actually churned. These are the reported test-set results from the Week 4 project.",
-    )
-
-    test = META["model"]["test"]
-    cm = test["confusion_matrix"]
-    cards = [
-        (
-            "Test accuracy",
-            f"{test['accuracy'] * 100:.1f}%",
-            "570 held-out customers",
-            "",
-        ),
-        (
-            "Churn recall",
-            f"{test['recall_churn'] * 100:.1f}%",
-            f"{cm['tp']} of {cm['tp'] + cm['fn']} churners found",
-            "",
-        ),
-        (
-            "Churn precision",
-            f"{test['precision_churn'] * 100:.1f}%",
-            f"{cm['tp']} correct of {cm['tp'] + cm['fp']} churn flags",
-            "",
-        ),
-        (
-            "Churn F1-score",
-            f"{test['f1_churn']:.3f}",
-            f"CV F1 {META['model']['cv_f1_mean']:.3f} · highest of the three",
-            "cg-metric-accent",
-        ),
+def render_evaluation() -> None:
+    model = META["model"]
+    cm = model["test"]["confusion_matrix"]
+    outcomes = [
+        ("correct", cm["tn"] + cm["tp"], "correct"),
+        ("fp", cm["fp"], "false positives"),
+        ("fn", cm["fn"], "false negatives"),
     ]
-    card_html = "".join(
-        f"""
-        <div class="cg-metric {extra_class}">
-          <div class="cg-metric-label">{label}</div>
-          <div class="cg-metric-value">{value}</div>
-          <div class="cg-metric-note">{note}</div>
-        </div>
-        """.strip()
-        for label, value, note, extra_class in cards
+    segments = "".join(
+        f'<span class="cg-segment cg-{kind}" style="flex: {count}"></span>'
+        for kind, count, _ in outcomes
     )
-    html(f'<div class="cg-metric-grid">{card_html}</div>')
-
-    left_col, right_col = st.columns([1.0, 1.12], gap="large")
-    with left_col:
-        with st.container(key="comparison_card"):
-            html(comparison_table_html())
-    with right_col:
-        with st.container(key="importance_card"):
-            html(
-                """
-                <div class="cg-card-title-row">
-                  <div>
-                    <div class="cg-card-kicker">Feature importance</div>
-                    <h4>What the tree splits on</h4>
-                  </div>
-                </div>
-                <p class="cg-card-note">
-                  Share of the tree's impurity decrease. Higher means the feature
-                  shapes more decisions.
-                </p>
-                """
-            )
-            st.altair_chart(make_importance_chart(), width="stretch", theme=None)
-
-
-def render_data_insights() -> None:
-    render_section_heading(
-        "03 · What the data says",
-        "Two signals stand out — and they are not the whole story",
-        "The cleaned Iranian Churn dataset contains 2,850 customers after removing "
-        "300 exact duplicate rows. The charts show observed churn rates, not model outputs.",
+    legend = "".join(
+        f'<li><i class="cg-segment cg-{kind}" aria-hidden="true"></i><strong>{count}</strong> {label}</li>'
+        for kind, count, label in outcomes
     )
-    complaint_rows = META["dataset"]["churn_by_complains"]
-    status_rows = META["dataset"]["churn_by_status"]
-    complaint_low, complaint_high = complaint_rows[0]["churn_rate"], complaint_rows[1]["churn_rate"]
-    status_low, status_high = status_rows[0]["churn_rate"], status_rows[1]["churn_rate"]
-
-    left_col, right_col = st.columns(2, gap="large")
-    with left_col:
-        with st.container(key="data_complains_card"):
-            html(
-                f"""
-                <div class="cg-card-title-row">
-                  <div>
-                    <div class="cg-card-kicker">Complaints</div>
-                    <h4>Complaints are the loudest signal</h4>
-                  </div>
-                  <span class="cg-value-pill">{complaint_high:.1%} vs {complaint_low:.1%}</span>
-                </div>
-                <p class="cg-card-note">
-                  Observed churn rate by complaint status · {complaint_rows[1]["customers"]:,}
-                  customers with a complaint, {complaint_rows[0]["customers"]:,} without.
-                </p>
-                """
-            )
-            st.altair_chart(make_rate_chart(complaint_rows), width="stretch", theme=None)
-
-    with right_col:
-        with st.container(key="data_status_card"):
-            html(
-                f"""
-                <div class="cg-card-title-row">
-                  <div>
-                    <div class="cg-card-kicker">Customer status</div>
-                    <h4>Non-active customers churn far more</h4>
-                  </div>
-                  <span class="cg-value-pill">{status_high:.1%} vs {status_low:.1%}</span>
-                </div>
-                <p class="cg-card-note">
-                  Observed churn rate by status · {status_rows[1]["customers"]:,}
-                  non-active customers, {status_rows[0]["customers"]:,} active.
-                </p>
-                """
-            )
-            st.altair_chart(make_rate_chart(status_rows), width="stretch", theme=None)
-
-    top_feature = META["feature_importance"][0]
     html(
         f"""
-        <div class="cg-callout">
-          <b>Read this as association, not proof of cause.</b>
-          Customers who complained and non-active customers had much higher observed
-          churn rates. The tree combines complaints, usage and status — its most-used
-          feature was <b>{top_feature["feature"]}</b> ({top_feature["importance"]:.1%} of
-          impurity decrease). A single input never decides the result alone.
-        </div>
+        <h1 class="cg-title">Where does our model succeed and fail?</h1>
+        <section class="cg-performance" aria-label="Held-out test results">
+          <div class="cg-performance-label">{model['test_rows']} held-out test records</div>
+          <div class="cg-performance-bar" aria-hidden="true">{segments}</div>
+          <ul class="cg-performance-legend">{legend}</ul>
+        </section>
         """
     )
-
-
-def render_model_card() -> None:
-    test = META["model"]["test"]
-    cm = test["confusion_matrix"]
-    threshold = META["model"]["high_failure_threshold"]
-    with st.expander("Model card · how it works, errors & limitations", expanded=False):
+    matrix, examples = st.columns([2, 3])
+    with matrix, st.container(key="matrix_card", gap="xxsmall"):
+        html("<h2>Confusion matrix</h2>")
+        view = st.segmented_control(
+            "Confusion matrix display", ["Counts", "Row percentages"], default="Counts",
+            key="matrix_view", label_visibility="collapsed", required=True,
+        )
+        percentages = view == "Row percentages"
+        stayed = cm["tn"] + cm["fp"]
+        churned = cm["fn"] + cm["tp"]
+        stayed_label = f"Stayed ({stayed})" if percentages else "Stayed"
+        churned_label = f"Churned ({churned})" if percentages else "Churned"
+        tn, fp = (f"{cm['tn'] / stayed:.1%}", f"{cm['fp'] / stayed:.1%}") if percentages else (cm["tn"], cm["fp"])
+        fn, tp = (f"{cm['fn'] / churned:.1%}", f"{cm['tp'] / churned:.1%}") if percentages else (cm["fn"], cm["tp"])
+        caption = '<caption>Percent of each actual class</caption>' if percentages else ""
         html(
             f"""
-            <div class="cg-modelcard-grid">
-              <div>
-                <h5>How the prediction is made</h5>
-                <p>
-                  The saved pipeline takes 12 raw inputs, derives High Failure
-                  (training median = {threshold:.0f}) and Failure Rate, applies
-                  Yeo–Johnson transforms to nine skewed features, and follows a
-                  Decision Tree with depth {META["model"]["tree_depth"]} and
-                  {META["model"]["tree_nodes"]} nodes. No StandardScaler is used,
-                  matching the report. The model was fitted on
-                  {META["model"]["training_rows"]:,} customers and is loaded from disk.
-                </p>
-              </div>
-              <div>
-                <h5>Why this model</h5>
-                <p>
-                  The Decision Tree had the best churn F1 (0.804) and recall
-                  (0.831) on the 570-customer test set, ahead of KNN (0.779 / 0.753)
-                  and Logistic Regression (0.609 / 0.517). Its five-fold CV F1 was
-                  0.811, also the highest of the three.
-                </p>
-              </div>
-              <div>
-                <h5>Where it makes mistakes</h5>
-                <p>
-                  Test confusion matrix: {cm["tn"]} true stays, {cm["fp"]} false
-                  alarms, {cm["fn"]} missed churners and {cm["tp"]} true churners.
-                  The report found that 35 of the 36 misclassified customers had no
-                  recorded complaint, and error groups had lower average activity
-                  and customer value.
-                </p>
-              </div>
-              <div>
-                <h5>Limitations</h5>
-                <ul>
-                  <li>One 12-month snapshot from a single Iranian telecom company.</li>
-                  <li>Features cover the first 9 months; churn is measured at month 12.</li>
-                  <li>Observational data shows associations, not causal effects.</li>
-                  <li>Tree leaf scores are not calibrated and can be 0% or 100%.</li>
-                  <li>Use as decision support, not as an automatic retention decision.</li>
-                </ul>
-              </div>
-            </div>
+            <table class="cg-matrix">
+              {caption}
+              <thead><tr><th scope="col">Actual / Predicted</th>
+                <th scope="col">Stay</th><th scope="col">Churn</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">{stayed_label}</th>
+                  <td class="cg-correct">{tn}<small>True negative</small></td>
+                  <td class="cg-error cg-fp">{fp}<small>False positive</small></td></tr>
+                <tr><th scope="row">{churned_label}</th>
+                  <td class="cg-error cg-fn">{fn}<small>False negative</small></td>
+                  <td class="cg-correct">{tp}<small>True positive</small></td></tr>
+              </tbody>
+            </table>
             """
         )
+
+    # Historical examples from the Week 4 notebook, not inputs to the live model.
+    cases = [
+        (466, "fp", "False positive", "Churn", "Stayed", 4, 24, "161.955",
+         "Potentially unnecessary retention expenses."),
+        (76, "fn", "False negative", "Stay", "Churned", 12, 44, "179.760",
+         "Missed opportunity to retain a customer."),
+    ]
+    case_cards = "".join(
+        f"""
+        <article class="cg-case cg-{kind}">
+          <h3>Customer {customer}</h3>
+          <p class="cg-case-kind">{error} · one of {cm[kind]}</p>
+          <p class="cg-outcome">Predicted <strong>{predicted}</strong> · Actual <strong>{actual}</strong></p>
+          <p>No complaint · 37 months<br>{failures} failed calls / {calls} calls · Customer value {value}</p>
+          <p class="cg-impact"><strong>Impact:</strong> {impact}</p>
+        </article>
+        """
+        for customer, kind, error, predicted, actual, failures, calls, value, impact in cases
+    )
+    with examples:
+        html(f'<h2 class="cg-cases-title">Two real mistakes</h2><div class="cg-cases">{case_cards}</div>')
+
+
+def render_wrap_up() -> None:
+    test = META["model"]["test"]
+    cm = test["confusion_matrix"]
+    html(
+        f"""
+        <section class="cg-wrap-up" aria-labelledby="wrap-up-title">
+          <h2 id="wrap-up-title">Wrap-up</h2>
+          <div class="cg-wrap-up-grid">
+            <div class="cg-wrap-up-card cg-stay">
+              <h3>{icon("check")} Strength</h3>
+              <p>Churn recall is <strong>{test['recall_churn']:.3f}</strong> — the Decision Tree found
+                <strong>{cm['tp']} of the {cm['tp'] + cm['fn']}</strong> customers who actually churned.
+                Churn F1 is <strong>{test['f1_churn']:.3f}</strong>, the best of the three models.</p>
+            </div>
+            <div class="cg-wrap-up-card cg-risk">
+              <h3>{icon("warning", "#873a23")} Limitation</h3>
+              <p>The model was trained on one <strong>12-month dataset from a single telecom company</strong>,
+                so it may not generalize to other companies or future periods.</p>
+            </div>
+          </div>
+          <div class="cg-bottom-line">
+            <h3>Bottom line</h3><p>It is a useful screening tool, not a guarantee.</p>
+          </div>
+        </section>
+        """
+    )
 
 
 def render_footer() -> None:
     html(
         """
-        <div class="cg-footer">
-          <div>
-            <strong>ChurnGuard</strong>
-            <span>Introduction to Machine Learning · Week 4 final project</span>
-          </div>
+        <footer class="cg-footer">
+          <span><strong>ChurnGuard</strong> · Introduction to Machine Learning · Week 4 final project</span>
           <div>
             Data: <a href="https://archive.ics.uci.edu/dataset/563/iranian+churn+dataset"
                      target="_blank" rel="noopener noreferrer">Iranian Churn Dataset</a>,
             UCI Machine Learning Repository · CC BY 4.0
-            <span>Model and reported metrics follow the team's Week 4 report.</span>
           </div>
-        </div>
+        </footer>
         """
     )
 
 
-render_topbar()
-render_hero()
-render_predictor()
-render_model_report()
-render_data_insights()
-render_model_card()
-render_footer()
+
+with st.container(key="dashboard"):
+    with st.container(key="brand"):
+        render_topbar()
+    overview, live, evaluation = st.tabs(
+        ["01 Project Overview", "02 Live Prediction", "03 Model Evaluation"]
+    )
+    with overview:
+        render_overview()
+    with live:
+        render_predictor()
+    with evaluation:
+        render_evaluation()
+        render_wrap_up()
+    render_footer()
